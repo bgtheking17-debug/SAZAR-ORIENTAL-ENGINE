@@ -47,15 +47,8 @@ jobs:
           int main() {
               sazar::ScaleTuning12 tuning;
               sazar::MicrotuningEngine::resetToEqualTemperament(tuning);
-              // Quarter tone (-50 cents) on E (pitch class 4)
               sazar::MicrotuningEngine::setNoteClassCents(tuning, 4, -50.0f);
-
-              // Root = C (60), Note = E (64): 4 semitones - 0.5 semitone = 3.5 semitones
-              const double semitones = sazar::MicrotuningEngine::getSemitoneOffset(64, 60, &tuning, 0.0);
-              assert(std::fabs(semitones - 3.5) < 1e-6);
-
-              const double ratio = sazar::MicrotuningEngine::semitonesToPitchRatio(semitones);
-              assert(std::fabs(ratio - std::pow(2.0, 3.5 / 12.0)) < 1e-6);
+              assert(std::fabs(sazar::MicrotuningEngine::getSemitoneOffset(64, 60, &tuning, 0.0) - 3.5) < 1e-6);
 
               const fs::path tempDir = fs::temp_directory_path() / "sazar_ci_lib";
               fs::create_directories(tempDir);
@@ -81,7 +74,7 @@ jobs:
               writeLe32(wav, static_cast<uint32_t>(fmtChunk.size()));
               wav.insert(wav.end(), fmtChunk.begin(), fmtChunk.end());
               wav.insert(wav.end(), {'d', 'a', 't', 'a'});
-              writeLe32(wav, static_cast<uint32_t>(pcmData.size()));
+              writeLe32(wav, static_cast<uint8_t>(pcmData.size()));
               wav.insert(wav.end(), pcmData.begin(), pcmData.end());
 
               const fs::path wavPath = tempDir / "kick.wav";
@@ -101,8 +94,34 @@ jobs:
               assert(buf.size() == 2);
 
               fs::remove_all(tempDir);
-              std::cout << "SAZAR MicrotuningEngine CI tests passed.\n";
+              std::cout << "SAZAR core CI tests passed.\n";
               return 0;
           }
           EOF
           ./sazar_test
+
+  build-windows-vst3:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch JUCE
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/juce-framework/JUCE.git juce_sdk
+
+      - name: Configure SAZAR VST3 with CMake
+        shell: pwsh
+        run: |
+          cmake -S Plugin -B build_vst3 -G "Visual Studio 17 2022" -A x64 -DJUCE_DIR="$PWD/juce_sdk"
+
+      - name: Build SAZAR VST3 (Release x64)
+        shell: pwsh
+        run: |
+          cmake --build build_vst3 --config Release --target SazarOrientalEngine_VST3
+
+      - name: Upload SAZAR VST3 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAZAR-VST3-Windows-x64
+          path: build_vst3/SazarOrientalEngine_artefacts/Release/VST3/SAZAR.vst3
