@@ -29,6 +29,8 @@ private:
     juce::TextButton quarterToneEButton { "E Quarter-Tone (-50c)" };
     juce::TextButton resetTuningButton { "Reset Tuning" };
     juce::TextButton panicButton { "Panic" };
+    juce::TextButton accompToggleButton { "AT-3 Accomp: OFF" };
+    juce::ComboBox scaleCombo;
 
     juce::Slider gainSlider;
     juce::Slider panSlider;
