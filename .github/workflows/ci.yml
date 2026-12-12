@@ -8,14 +8,11 @@ build-windows-vst3:
         run: |
           git clone --depth 1 https://github.com/juce-framework/JUCE.git juce_sdk
 
-      - name: Setup MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
-
       - name: Configure SAZAR VST3 with CMake
         shell: pwsh
         run: |
           $jucePath = (Resolve-Path "juce_sdk").Path -replace '\\', '/'
-          cmake -S Plugin -B build_vst3 -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$jucePath"
+          cmake -S Plugin -B build_vst3 -A x64 -DJUCE_DIR="$jucePath"
 
       - name: Build SAZAR VST3 (Release x64)
         shell: pwsh
