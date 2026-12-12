@@ -4,8 +4,44 @@
 #include <algorithm>
 #include <cmath>
 
+juce::AudioProcessorValueTreeState::ParameterLayout SazarAudioProcessor::createParameterLayout() {
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "gain", 1 },
+        "Gain",
+        juce::NormalisableRange<float>(0.0f, 2.0f, 0.01f),
+        1.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "pan", 1 },
+        "Pan",
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f),
+        0.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "delayMix", 1 },
+        "Delay Mix",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f),
+        0.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "quarterToneE", 1 },
+        "E Quarter-Tone (cents)",
+        juce::NormalisableRange<float>(-50.0f, 50.0f, 1.0f),
+        0.0f));
+
+    return { params.begin(), params.end() };
+}
+
 SazarAudioProcessor::SazarAudioProcessor()
-    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)) {
+    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts(*this, nullptr, "SAZAR_STATE", createParameterLayout()) {
+    gainParam = apvts.getRawParameterValue("gain");
+    panParam = apvts.getRawParameterValue("pan");
+    delayMixParam = apvts.getRawParameterValue("delayMix");
+    quarterToneEParam = apvts.getRawParameterValue("quarterToneE");
+
     voices.resize(16);
     sazar::MicrotuningEngine::resetToEqualTemperament(scaleTuning);
     activeZone.rootMidiNote = 60;
@@ -45,6 +81,13 @@ void SazarAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     if (numSamples <= 0) {
         return;
     }
+
+    fxParams.gain = (gainParam != nullptr) ? gainParam->load() : fxParams.gain;
+    fxParams.pan = (panParam != nullptr) ? panParam->load() : fxParams.pan;
+    fxParams.delayMix = (delayMixParam != nullptr) ? delayMixParam->load() : fxParams.delayMix;
+
+    const float eCents = (quarterToneEParam != nullptr) ? quarterToneEParam->load() : 0.0f;
+    sazar::MicrotuningEngine::setNoteClassCents(scaleTuning, 4, eCents);
 
     for (const auto metadata : midiMessages) {
         const auto msg = metadata.getMessage();
@@ -143,27 +186,18 @@ const juce::String SazarAudioProcessor::getProgramName(int) {
 void SazarAudioProcessor::changeProgramName(int, const juce::String&) {}
 
 void SazarAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
-    juce::MemoryOutputStream stream(destData, true);
-    stream.writeFloat(fxParams.gain);
-    stream.writeFloat(fxParams.pan);
-    stream.writeFloat(fxParams.delayMix);
-    for (int i = 0; i < 12; ++i) {
-        stream.writeFloat(scaleTuning.centsPerNote[static_cast<size_t>(i)]);
-    }
+    auto state = apvts.copyState();
+    std::unique_ptr<juce::XmlElement> xml(state.createXml());
+    copyXmlToBinary(*xml, destData);
 }
 
 void SazarAudioProcessor::setStateInformation(const void* data, int sizeInBytes) {
     if (data == nullptr || sizeInBytes <= 0) {
         return;
     }
-    juce::MemoryInputStream stream(data, static_cast<size_t>(sizeInBytes), false);
-    if (stream.getNumBytesRemaining() >= sizeof(float) * 3) {
-        fxParams.gain = stream.readFloat();
-        fxParams.pan = stream.readFloat();
-        fxParams.delayMix = stream.readFloat();
-    }
-    for (int i = 0; i < 12 && stream.getNumBytesRemaining() >= sizeof(float); ++i) {
-        scaleTuning.centsPerNote[static_cast<size_t>(i)] = stream.readFloat();
+    std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
+    if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType())) {
+        apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
     }
 }
 
@@ -183,18 +217,46 @@ bool SazarAudioProcessor::loadSampleFile(const juce::File& file) {
 
 void SazarAudioProcessor::setQuarterToneOffset(int pitchClass0To11, float cents) {
     sazar::MicrotuningEngine::setNoteClassCents(scaleTuning, pitchClass0To11, cents);
+    if (pitchClass0To11 == 4) {
+        if (auto* param = apvts.getParameter("quarterToneE")) {
+            param->setValueNotifyingHost(param->convertTo0to1(cents));
+        }
+    }
+}
+
+void SazarAudioProcessor::resetAllQuarterTones() {
+    sazar::MicrotuningEngine::resetToEqualTemperament(scaleTuning);
+    if (auto* param = apvts.getParameter("quarterToneE")) {
+        param->setValueNotifyingHost(param->convertTo0to1(0.0f));
+    }
+}
+
+void SazarAudioProcessor::panicAllNotesOff() {
+    sazar::InstrumentEngine::allNotesOff(voices);
 }
 
 void SazarAudioProcessor::setGain(float newGain) {
-    fxParams.gain = std::max(0.0f, newGain);
+    const float clamped = std::max(0.0f, newGain);
+    fxParams.gain = clamped;
+    if (auto* param = apvts.getParameter("gain")) {
+        param->setValueNotifyingHost(param->convertTo0to1(clamped));
+    }
 }
 
 void SazarAudioProcessor::setPan(float newPan) {
-    fxParams.pan = std::clamp(newPan, -1.0f, 1.0f);
+    const float clamped = std::clamp(newPan, -1.0f, 1.0f);
+    fxParams.pan = clamped;
+    if (auto* param = apvts.getParameter("pan")) {
+        param->setValueNotifyingHost(param->convertTo0to1(clamped));
+    }
 }
 
 void SazarAudioProcessor::setDelayMix(float newMix) {
-    fxParams.delayMix = std::clamp(newMix, 0.0f, 1.0f);
+    const float clamped = std::clamp(newMix, 0.0f, 1.0f);
+    fxParams.delayMix = clamped;
+    if (auto* param = apvts.getParameter("delayMix")) {
+        param->setValueNotifyingHost(param->convertTo0to1(clamped));
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
