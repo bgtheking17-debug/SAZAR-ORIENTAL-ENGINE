@@ -67,10 +67,12 @@ public:
     bool loadAudioFile(const juce::File& file);
     bool loadDrumSampleFile(const juce::File& file);
     int scanAudioFolder(const juce::File& folder);
+    int scanWavFolder(const juce::File& folder) { return scanAudioFolder(folder); }
     bool importMidiFile(const juce::File& file);
     bool exportRhythmToMidiFile(const juce::File& file);
 
     const juce::Array<juce::File>& getScannedAudioFiles() const noexcept { return scannedAudioFiles; }
+    const juce::Array<juce::File>& getScannedWavFiles() const noexcept { return scannedAudioFiles; }
     juce::String getCurrentSampleName() const { return currentSampleName; }
     juce::String getDrumSampleName() const { return drumSampleName; }
     bool hasLoadedSample() const noexcept { return !customSample.empty(); }
