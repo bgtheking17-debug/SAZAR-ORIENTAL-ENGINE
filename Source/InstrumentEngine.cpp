@@ -5,6 +5,14 @@
 
 namespace sazar {
 
+namespace {
+
+bool envAttackImmediate(double sampleRate) {
+    return sampleRate <= 0.0;
+}
+
+} // namespace
+
 double InstrumentEngine::midiNoteToPitchRatio(int midiNote,
                                               int rootNote,
                                               double pitchBendSemitones) {
@@ -58,7 +66,7 @@ void InstrumentEngine::noteOn(std::vector<PolyVoice>& voices,
     v.midiNote = midiNote;
     v.velocity = velocity;
     v.age = noteAgeCounter;
-    v.envLevel = (envAttackImmediate(sampleRate)) ? 1.0f : 0.001f;
+    v.envLevel = envAttackImmediate(sampleRate) ? 1.0f : 0.001f;
     v.playback.active = true;
     v.playback.position = 0.0;
     v.playback.pitchRatio = noteRatio * rateCompensation;
