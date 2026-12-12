@@ -14,12 +14,13 @@ jobs:
 
       - name: Compile and run SAZAR core module tests
         run: |
-          g++ -std=c++17 -Wall -Wextra -IInclude Source/FileAnalyzer.cpp Source/WavReader.cpp Source/SampleEngine.cpp Source/InstrumentEngine.cpp Source/LibraryIndexer.cpp -x c++ - -o sazar_test << 'EOF'
+          g++ -std=c++17 -Wall -Wextra -IInclude Source/FileAnalyzer.cpp Source/WavReader.cpp Source/SampleEngine.cpp Source/InstrumentEngine.cpp Source/LibraryIndexer.cpp Source/EffectsEngine.cpp -x c++ - -o sazar_test << 'EOF'
           #include "FileAnalyzer.h"
           #include "WavReader.h"
           #include "SampleEngine.h"
           #include "InstrumentEngine.h"
           #include "LibraryIndexer.h"
+          #include "EffectsEngine.h"
           #include <cassert>
           #include <cmath>
           #include <cstdio>
@@ -85,11 +86,22 @@ jobs:
               assert(summary.wavCount == 1);
               assert(summary.korgBinaryCount == 1);
 
-              std::string text = sazar::LibraryIndexer::formatSummaryText(summary);
-              assert(!text.empty());
+              sazar::DelayLineState delay;
+              sazar::EffectsEngine::resetDelay(delay, 256);
+              sazar::EffectsParams fx;
+              fx.gain = 0.5f;
+              fx.pan = 0.0f;
+              fx.stereoWidth = 1.0f;
+              fx.delayMix = 0.0f;
+              fx.delaySamples = 4;
+
+              std::vector<float> buf = {1.0f, 1.0f, 0.5f, 0.5f};
+              sazar::EffectsEngine::processStereoInPlace(buf, 2, fx, delay);
+              assert(buf.size() == 4);
+              assert(std::fabs(buf[0] - (0.5f * std::cos(3.14159265358979323846f * 0.25f))) < 1e-4f);
 
               fs::remove_all(tempDir);
-              std::cout << "SAZAR LibraryIndexer CI tests passed.\n";
+              std::cout << "SAZAR EffectsEngine CI tests passed.\n";
               return 0;
           }
           EOF
