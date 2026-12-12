@@ -42,6 +42,10 @@ SazarAudioProcessor::SazarAudioProcessor()
     delayMixParam = apvts.getRawParameterValue("delayMix");
     quarterToneEParam = apvts.getRawParameterValue("quarterToneE");
 
+    for (auto& n : activeNoteCounts) {
+        n.store(0);
+    }
+
     voices.resize(16);
     sazar::MicrotuningEngine::resetToEqualTemperament(scaleTuning);
     activeZone.rootMidiNote = 60;
@@ -54,10 +58,16 @@ void SazarAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) 
     renderBufferStereo.assign(blockFrames * 2U, 0.0f);
     sazar::EffectsEngine::resetDelay(delayState, static_cast<size_t>(currentSampleRate * 2.0));
     sazar::InstrumentEngine::allNotesOff(voices);
+    for (auto& n : activeNoteCounts) {
+        n.store(0);
+    }
 }
 
 void SazarAudioProcessor::releaseResources() {
     sazar::InstrumentEngine::allNotesOff(voices);
+    for (auto& n : activeNoteCounts) {
+        n.store(0);
+    }
 }
 
 bool SazarAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -94,7 +104,10 @@ void SazarAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         if (msg.isNoteOn()) {
             ++noteAgeCounter;
             const int note = msg.getNoteNumber();
-          const uint8_t vel = static_cast<uint8_t>(std::clamp<int>(msg.getVelocity(), 0, 127));
+            const uint8_t vel = static_cast<uint8_t>(std::clamp<int>(msg.getVelocity(), 0, 127));
+            if (note >= 0 && note < 128) {
+                activeNoteCounts[static_cast<size_t>(note)].fetch_add(1);
+            }
             const double semitoneOffset =
                 sazar::MicrotuningEngine::getSemitoneOffset(note, activeZone.rootMidiNote, &scaleTuning, 0.0);
             const double pitchRatio = sazar::MicrotuningEngine::semitonesToPitchRatio(semitoneOffset);
@@ -112,9 +125,19 @@ void SazarAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 }
             }
         } else if (msg.isNoteOff()) {
-            sazar::InstrumentEngine::noteOff(voices, msg.getNoteNumber());
+            const int note = msg.getNoteNumber();
+            if (note >= 0 && note < 128) {
+                auto& cnt = activeNoteCounts[static_cast<size_t>(note)];
+                if (cnt.load() > 0) {
+                    cnt.fetch_sub(1);
+                }
+            }
+            sazar::InstrumentEngine::noteOff(voices, note);
         } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
             sazar::InstrumentEngine::allNotesOff(voices);
+            for (auto& n : activeNoteCounts) {
+                n.store(0);
+            }
         }
     }
 
@@ -233,6 +256,9 @@ void SazarAudioProcessor::resetAllQuarterTones() {
 
 void SazarAudioProcessor::panicAllNotesOff() {
     sazar::InstrumentEngine::allNotesOff(voices);
+    for (auto& n : activeNoteCounts) {
+        n.store(0);
+    }
 }
 
 void SazarAudioProcessor::setGain(float newGain) {
@@ -257,6 +283,49 @@ void SazarAudioProcessor::setDelayMix(float newMix) {
     if (auto* param = apvts.getParameter("delayMix")) {
         param->setValueNotifyingHost(param->convertTo0to1(clamped));
     }
+}
+
+void SazarAudioProcessor::triggerUiNoteOn(int midiNote, int velocity) {
+    if (midiNote < 0 || midiNote >= 128) {
+        return;
+    }
+    ++noteAgeCounter;
+    activeNoteCounts[static_cast<size_t>(midiNote)].fetch_add(1);
+    const uint8_t vel = static_cast<uint8_t>(std::clamp<int>(velocity, 1, 127));
+    const double semitoneOffset =
+        sazar::MicrotuningEngine::getSemitoneOffset(midiNote, activeZone.rootMidiNote, &scaleTuning, 0.0);
+    const double pitchRatio = sazar::MicrotuningEngine::semitonesToPitchRatio(semitoneOffset);
+
+    sazar::InstrumentEngine::noteOn(
+        voices, activeZone, midiNote, vel, currentSampleRate, 0.0, noteAgeCounter);
+
+    for (auto& v : voices) {
+        if (v.active && v.midiNote == midiNote && v.age == noteAgeCounter) {
+            const double srcRate = (currentSample.sampleRate > 0)
+                ? static_cast<double>(currentSample.sampleRate)
+                : currentSampleRate;
+            v.playback.pitchRatio = pitchRatio * (srcRate / currentSampleRate);
+            break;
+        }
+    }
+}
+
+void SazarAudioProcessor::triggerUiNoteOff(int midiNote) {
+    if (midiNote < 0 || midiNote >= 128) {
+        return;
+    }
+    auto& cnt = activeNoteCounts[static_cast<size_t>(midiNote)];
+    if (cnt.load() > 0) {
+        cnt.fetch_sub(1);
+    }
+    sazar::InstrumentEngine::noteOff(voices, midiNote);
+}
+
+bool SazarAudioProcessor::isNoteLit(int midiNote) const noexcept {
+    if (midiNote < 0 || midiNote >= 128) {
+        return false;
+    }
+    return activeNoteCounts[static_cast<size_t>(midiNote)].load() > 0;
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
