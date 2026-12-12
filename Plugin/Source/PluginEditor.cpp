@@ -1,7 +1,7 @@
 #include "PluginEditor.h"
 
 namespace {
-constexpr int kNumWhiteKeys = 15; // C3 to C5
+constexpr int kNumWhiteKeys = 15; // C3 to C5 (48..72)
 const int kWhiteMidiNotes[kNumWhiteKeys] = {
     48, 50, 52, 53, 55, 57, 59,
     60, 62, 64, 65, 67, 69, 71, 72
@@ -15,7 +15,7 @@ bool isBlackSemitone(int note) noexcept {
 
 SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
     : AudioProcessorEditor(&p), audioProcessor(p) {
-    setSize(580, 410);
+    setSize(580, 430);
 
     const auto goldFill = juce::Colour(0xff5c3b09);
     const auto goldBright = juce::Colour(0xffffd166);
@@ -54,6 +54,7 @@ SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
     styleButton(resetTuningButton, goldFill, juce::Colour(0xffd4af37));
     resetTuningButton.onClick = [this]() {
         audioProcessor.resetAllQuarterTones();
+        scaleCombo.setSelectedId(1, juce::dontSendNotification);
         repaint();
     };
 
@@ -66,6 +67,40 @@ SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
         }
         repaint();
     };
+
+    styleButton(accompToggleButton, goldFill, goldBright);
+    accompToggleButton.setClickingTogglesState(true);
+    accompToggleButton.setToggleState(audioProcessor.isAutoAccompEnabled(), juce::dontSendNotification);
+    accompToggleButton.setButtonText(audioProcessor.isAutoAccompEnabled() ? "AT-3 Accomp: ON" : "AT-3 Accomp: OFF");
+    accompToggleButton.onClick = [this]() {
+        const bool enabled = accompToggleButton.getToggleState();
+        audioProcessor.setAutoAccompEnabled(enabled);
+        accompToggleButton.setButtonText(enabled ? "AT-3 Accomp: ON" : "AT-3 Accomp: OFF");
+        accompToggleButton.setColour(
+            juce::TextButton::buttonColourId,
+            enabled ? juce::Colour(0xff691422) : juce::Colour(0xff5c3b09));
+        repaint();
+    };
+
+    scaleCombo.addItem("Equal 12", 1);
+    scaleCombo.addItem("Hijaz", 2);
+    scaleCombo.addItem("Nahawand", 3);
+    scaleCombo.addItem("Bayati", 4);
+    scaleCombo.addItem("Kurd", 5);
+    scaleCombo.addItem("Rast", 6);
+    scaleCombo.setSelectedId(static_cast<int>(audioProcessor.getCurrentScaleId()) + 1, juce::dontSendNotification);
+    scaleCombo.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff2b1116));
+    scaleCombo.setColour(juce::ComboBox::textColourId, goldBright);
+    scaleCombo.setColour(juce::ComboBox::outlineColourId, juce::Colour(0xffe5b84b));
+    scaleCombo.setColour(juce::ComboBox::arrowColourId, goldBright);
+    scaleCombo.onChange = [this]() {
+        const int idx = scaleCombo.getSelectedId() - 1;
+        if (idx >= 0 && idx <= 5) {
+            audioProcessor.applyOrientalScale(static_cast<SazarAudioProcessor::OrientalScaleId>(idx));
+            repaint();
+        }
+    };
+    addAndMakeVisible(scaleCombo);
 
     auto styleSlider = [&](juce::Slider& slider) {
         slider.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -168,15 +203,17 @@ void SazarAudioProcessorEditor::drawGoldenKeyboard(juce::Graphics& g) {
     for (int i = 0; i < kNumWhiteKeys; ++i) {
         const int note = kWhiteMidiNotes[i];
         const bool lit = audioProcessor.isNoteLit(note);
+        const bool isLeftAccompZone = audioProcessor.isAutoAccompEnabled() && (note < 60);
         juce::Rectangle<float> kr(
             keyboardBounds.getX() + static_cast<float>(i) * whiteW,
             keyboardBounds.getY(),
             whiteW - 1.0f,
             whiteH);
 
-        juce::ColourGradient grad(
-            lit ? activeGoldTop : restWhiteTop, kr.getX(), kr.getY(),
-            lit ? activeGoldBottom : restWhiteBottom, kr.getX(), kr.getBottom(), false);
+        juce::Colour topCol = lit ? activeGoldTop : (isLeftAccompZone ? juce::Colour(0xfff5d0c5) : restWhiteTop);
+        juce::Colour botCol = lit ? activeGoldBottom : (isLeftAccompZone ? juce::Colour(0xffdca396) : restWhiteBottom);
+
+        juce::ColourGradient grad(topCol, kr.getX(), kr.getY(), botCol, kr.getX(), kr.getBottom(), false);
         g.setGradientFill(grad);
         g.fillRoundedRectangle(kr, 3.0f);
 
@@ -214,6 +251,12 @@ void SazarAudioProcessorEditor::drawGoldenKeyboard(juce::Graphics& g) {
             g.setColour(lit ? juce::Colour(0xfffff2b2) : juce::Colour(0xffc9972c).withAlpha(0.75f));
             g.drawRoundedRectangle(br, 3.0f, lit ? 1.8f : 1.0f);
         }
+    }
+
+    if (audioProcessor.isAutoAccompEnabled()) {
+        const float splitX = keyboardBounds.getX() + 7.0f * whiteW - 0.5f;
+        g.setColour(juce::Colour(0xffffd166));
+        g.drawLine(splitX, keyboardBounds.getY() - 2.0f, splitX, keyboardBounds.getBottom() + 2.0f, 2.2f);
     }
 }
 
@@ -292,36 +335,45 @@ void SazarAudioProcessorEditor::paint(juce::Graphics& g) {
     g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
     g.drawText("SAZAR ORIENTAL ENGINE", 0, 12, getWidth(), 30, juce::Justification::centred);
 
-    g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+    g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
     g.setColour(juce::Colour(0xfff5d78e));
     const juce::String sampleStatus = audioProcessor.getLoadedSample().loaded
         ? "Sample: Loaded"
         : "Sample: None (Load WAV)";
-    g.drawText(sampleStatus, 26, 108, 270, 22, juce::Justification::centredLeft);
+    g.drawText(sampleStatus, 26, 104, 240, 20, juce::Justification::centredLeft);
 
     const float eCents = audioProcessor.getScaleTuning().centsPerNote[4];
     g.setColour(juce::Colour(0xffff8fa3));
-    g.drawText("E Quarter-Tone: " + juce::String(eCents, 1) + " cents",
-               280, 108, 274, 22, juce::Justification::centredRight);
+    g.drawText("E Tuning: " + juce::String(eCents, 1) + "c",
+               270, 104, 284, 20, juce::Justification::centredRight);
 
     g.setColour(juce::Colour(0xffffdf85));
     g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
-    g.drawText("GAIN", 26, 138, 170, 18, juce::Justification::centred);
-    g.drawText("PAN", 205, 138, 170, 18, juce::Justification::centred);
-    g.drawText("DELAY MIX", 384, 138, 170, 18, juce::Justification::centred);
+    g.drawText("GAIN", 26, 152, 170, 18, juce::Justification::centred);
+    g.drawText("PAN", 205, 152, 170, 18, juce::Justification::centred);
+    g.drawText("DELAY MIX", 384, 152, 170, 18, juce::Justification::centred);
+
+    g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+    g.setColour(juce::Colour(0xffff8fa3));
+    g.drawText("AT-3 CHORD / BASS (C3-B3)", 26, 250, 240, 16, juce::Justification::centredLeft);
+    g.setColour(juce::Colour(0xffffdf85));
+    g.drawText("FREE SOLO / SCALE (C4-C5)", 280, 250, 274, 16, juce::Justification::centredRight);
 
     drawGoldenKeyboard(g);
 }
 
 void SazarAudioProcessorEditor::resized() {
-    loadWavButton.setBounds(26, 62, 116, 34);
-    quarterToneEButton.setBounds(150, 62, 186, 34);
-    resetTuningButton.setBounds(344, 62, 122, 34);
-    panicButton.setBounds(474, 62, 80, 34);
+    loadWavButton.setBounds(26, 60, 112, 32);
+    quarterToneEButton.setBounds(144, 60, 182, 32);
+    resetTuningButton.setBounds(332, 60, 120, 32);
+    panicButton.setBounds(458, 60, 96, 32);
 
-    gainSlider.setBounds(26, 158, 170, 74);
-    panSlider.setBounds(205, 158, 170, 74);
-    delaySlider.setBounds(384, 158, 170, 74);
+    scaleCombo.setBounds(26, 124, 220, 26);
+    accompToggleButton.setBounds(256, 124, 298, 26);
 
-    keyboardBounds = juce::Rectangle<float>(26.0f, 248.0f, static_cast<float>(getWidth()) - 52.0f, 132.0f);
+    gainSlider.setBounds(26, 170, 170, 72);
+    panSlider.setBounds(205, 170, 170, 72);
+    delaySlider.setBounds(384, 170, 170, 72);
+
+    keyboardBounds = juce::Rectangle<float>(26.0f, 270.0f, static_cast<float>(getWidth()) - 52.0f, 132.0f);
 }
