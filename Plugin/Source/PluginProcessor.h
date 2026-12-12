@@ -16,6 +16,15 @@
 
 class SazarAudioProcessor : public juce::AudioProcessor {
 public:
+    enum class OrientalScaleId {
+        Equal12 = 0,
+        Hijaz = 1,
+        Nahawand = 2,
+        Bayati = 3,
+        Kurd = 4,
+        Rast = 5
+    };
+
     SazarAudioProcessor();
     ~SazarAudioProcessor() override = default;
 
@@ -48,6 +57,12 @@ public:
     bool loadSampleFile(const juce::File& file);
     void setQuarterToneOffset(int pitchClass0To11, float cents);
     void resetAllQuarterTones();
+    void applyOrientalScale(OrientalScaleId scaleId);
+    OrientalScaleId getCurrentScaleId() const noexcept { return currentScaleId; }
+
+    void setAutoAccompEnabled(bool enabled) noexcept { autoAccompEnabled.store(enabled); }
+    bool isAutoAccompEnabled() const noexcept { return autoAccompEnabled.load(); }
+
     void panicAllNotesOff();
     void setGain(float newGain);
     void setPan(float newPan);
@@ -64,6 +79,10 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    void triggerVoiceWithPitch(int midiNote, int velocity, double extraSemitones);
+    void releaseVoiceByNote(int midiNote);
+    void updateAccompanimentFromHeldNotes();
+    void stepAccompaniment(size_t numFrames);
 
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float>* gainParam = nullptr;
@@ -75,12 +94,24 @@ private:
     sazar::InstrumentZone activeZone;
     sazar::AdsrEnvelope envelope;
     sazar::ScaleTuning12 scaleTuning;
+    OrientalScaleId currentScaleId = OrientalScaleId::Equal12;
     sazar::EffectsParams fxParams;
     sazar::DelayLineState delayState;
 
     std::vector<sazar::PolyVoice> voices;
     std::vector<float> renderBufferStereo;
     std::array<std::atomic<int>, 128> activeNoteCounts {};
+    std::array<bool, 128> heldLeftNotes {};
+    std::atomic<bool> autoAccompEnabled { false };
+
+    int activeChordRoot = -1;
+    std::array<int, 4> activeChordIntervals { 0, 4, 7, 12 };
+    int activeChordSize = 0;
+    int lastAccompBassNote = -1;
+    std::array<int, 3> lastAccompChordNotes { -1, -1, -1 };
+    double accompStepPhaseSamples = 0.0;
+    int accompBeatStep = 0;
+
     uint64_t noteAgeCounter = 0;
     double currentSampleRate = 44100.0;
 
