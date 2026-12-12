@@ -94,7 +94,7 @@ void SazarAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         if (msg.isNoteOn()) {
             ++noteAgeCounter;
             const int note = msg.getNoteNumber();
-            const uint8_t vel = static_cast<uint8_t>(std::clamp(msg.getVelocity(), 0, 127));
+          const uint8_t vel = static_cast<uint8_t>(std::clamp<int>(msg.getVelocity(), 0, 127));
             const double semitoneOffset =
                 sazar::MicrotuningEngine::getSemitoneOffset(note, activeZone.rootMidiNote, &scaleTuning, 0.0);
             const double pitchRatio = sazar::MicrotuningEngine::semitonesToPitchRatio(semitoneOffset);
