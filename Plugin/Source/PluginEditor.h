@@ -3,7 +3,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
 
-class SazarAudioProcessorEditor : public juce::AudioProcessorEditor {
+class SazarAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                  private juce::Timer {
 public:
     explicit SazarAudioProcessorEditor(SazarAudioProcessor&);
     ~SazarAudioProcessorEditor() override = default;
@@ -11,8 +12,17 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+
 private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
+
+    void timerCallback() override;
+    int hitTestKeyboard(juce::Point<float> pos) const;
+    void drawOrientalBackdrop(juce::Graphics& g);
+    void drawGoldenKeyboard(juce::Graphics& g);
 
     SazarAudioProcessor& audioProcessor;
     juce::TextButton loadWavButton { "Load WAV" };
@@ -27,6 +37,9 @@ private:
     std::unique_ptr<SliderAttachment> gainAttachment;
     std::unique_ptr<SliderAttachment> panAttachment;
     std::unique_ptr<SliderAttachment> delayAttachment;
+
+    juce::Rectangle<float> keyboardBounds;
+    int pressedUiNote = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SazarAudioProcessorEditor)
 };
