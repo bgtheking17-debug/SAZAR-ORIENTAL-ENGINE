@@ -8,6 +8,7 @@
 #include "MicrotuningEngine.h"
 #include "SampleEngine.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -52,6 +53,10 @@ public:
     void setPan(float newPan);
     void setDelayMix(float newMix);
 
+    void triggerUiNoteOn(int midiNote, int velocity = 100);
+    void triggerUiNoteOff(int midiNote);
+    bool isNoteLit(int midiNote) const noexcept;
+
     juce::AudioProcessorValueTreeState& getApvts() noexcept { return apvts; }
     const sazar::LoadedSample& getLoadedSample() const noexcept { return currentSample; }
     const sazar::ScaleTuning12& getScaleTuning() const noexcept { return scaleTuning; }
@@ -75,6 +80,7 @@ private:
 
     std::vector<sazar::PolyVoice> voices;
     std::vector<float> renderBufferStereo;
+    std::array<std::atomic<int>, 128> activeNoteCounts {};
     uint64_t noteAgeCounter = 0;
     double currentSampleRate = 44100.0;
 
