@@ -8,7 +8,9 @@
 #include "MicrotuningEngine.h"
 #include "SampleEngine.h"
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 class SazarAudioProcessor : public juce::AudioProcessor {
@@ -44,15 +46,26 @@ public:
 
     bool loadSampleFile(const juce::File& file);
     void setQuarterToneOffset(int pitchClass0To11, float cents);
+    void resetAllQuarterTones();
+    void panicAllNotesOff();
     void setGain(float newGain);
     void setPan(float newPan);
     void setDelayMix(float newMix);
 
+    juce::AudioProcessorValueTreeState& getApvts() noexcept { return apvts; }
     const sazar::LoadedSample& getLoadedSample() const noexcept { return currentSample; }
     const sazar::ScaleTuning12& getScaleTuning() const noexcept { return scaleTuning; }
     const sazar::EffectsParams& getEffectsParams() const noexcept { return fxParams; }
 
 private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+    juce::AudioProcessorValueTreeState apvts;
+    std::atomic<float>* gainParam = nullptr;
+    std::atomic<float>* panParam = nullptr;
+    std::atomic<float>* delayMixParam = nullptr;
+    std::atomic<float>* quarterToneEParam = nullptr;
+
     sazar::LoadedSample currentSample;
     sazar::InstrumentZone activeZone;
     sazar::AdsrEnvelope envelope;
