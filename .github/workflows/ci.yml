@@ -1,0 +1,33 @@
+name: SAZAR CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-analyzer-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile and run FileAnalyzer smoke test
+        run: |
+          g++ -std=c++17 -Wall -Wextra -IInclude Source/FileAnalyzer.cpp -x c++ - -o analyzer_test << 'EOF'
+          #include "FileAnalyzer.h"
+          #include <cassert>
+          #include <iostream>
+
+          int main() {
+              assert(sazar::FileAnalyzer::classifyByExtension(".wav") == sazar::FileCategory::WavAudio);
+              assert(sazar::FileAnalyzer::classifyByExtension(".SET") == sazar::FileCategory::KorgSet);
+              assert(sazar::FileAnalyzer::classifyByExtension(".pcm") == sazar::FileCategory::KorgBinaryResource);
+              assert(sazar::FileAnalyzer::classifyByExtension(".txprog") == sazar::FileCategory::SamplerPatch);
+              auto missing = sazar::FileAnalyzer::inspectFile("does_not_exist.wav");
+              assert(missing.category == sazar::FileCategory::WavAudio);
+              std::cout << "SAZAR FileAnalyzer CI test passed.\n";
+              return 0;
+          }
+          EOF
+          ./analyzer_test
