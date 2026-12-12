@@ -4,6 +4,38 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+void applyScalePresetCents(SazarAudioProcessor::OrientalScaleId id,
+                           sazar::ScaleTuning12& tuning) {
+    sazar::MicrotuningEngine::resetToEqualTemperament(tuning);
+
+    switch (id) {
+        case SazarAudioProcessor::OrientalScaleId::Equal12:
+            break;
+        case SazarAudioProcessor::OrientalScaleId::Hijaz:
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 4, -50.0f);
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 9, -50.0f);
+            break;
+        case SazarAudioProcessor::OrientalScaleId::Nahawand:
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 4, -25.0f);
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 11, -25.0f);
+            break;
+        case SazarAudioProcessor::OrientalScaleId::Bayati:
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 2, -50.0f);
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 9, -50.0f);
+            break;
+        case SazarAudioProcessor::OrientalScaleId::Kurd:
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 1, -30.0f);
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 4, -30.0f);
+            break;
+        case SazarAudioProcessor::OrientalScaleId::Rast:
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 4, -50.0f);
+            sazar::MicrotuningEngine::setNoteClassCents(tuning, 11, -50.0f);
+            break;
+    }
+}
+} // namespace
+
 juce::AudioProcessorValueTreeState::ParameterLayout SazarAudioProcessor::createParameterLayout() {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
 
@@ -45,8 +77,10 @@ SazarAudioProcessor::SazarAudioProcessor()
     for (auto& n : activeNoteCounts) {
         n.store(0);
     }
+    heldLeftNotes.fill(false);
+    lastAccompChordNotes.fill(-1);
 
-    voices.resize(16);
+    voices.resize(24);
     sazar::MicrotuningEngine::resetToEqualTemperament(scaleTuning);
     activeZone.rootMidiNote = 60;
     activeZone.sample = &currentSample;
@@ -61,6 +95,13 @@ void SazarAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) 
     for (auto& n : activeNoteCounts) {
         n.store(0);
     }
+    heldLeftNotes.fill(false);
+    activeChordRoot = -1;
+    activeChordSize = 0;
+    lastAccompBassNote = -1;
+    lastAccompChordNotes.fill(-1);
+    accompStepPhaseSamples = 0.0;
+    accompBeatStep = 0;
 }
 
 void SazarAudioProcessor::releaseResources() {
@@ -68,6 +109,7 @@ void SazarAudioProcessor::releaseResources() {
     for (auto& n : activeNoteCounts) {
         n.store(0);
     }
+    heldLeftNotes.fill(false);
 }
 
 bool SazarAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -76,6 +118,136 @@ bool SazarAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) con
         return false;
     }
     return true;
+}
+
+void SazarAudioProcessor::triggerVoiceWithPitch(int midiNote, int velocity, double extraSemitones) {
+    if (midiNote < 0 || midiNote >= 128) {
+        return;
+    }
+    ++noteAgeCounter;
+    activeNoteCounts[static_cast<size_t>(midiNote)].fetch_add(1);
+    const uint8_t vel = static_cast<uint8_t>(std::clamp<int>(velocity, 1, 127));
+    const double semitoneOffset =
+        sazar::MicrotuningEngine::getSemitoneOffset(midiNote, activeZone.rootMidiNote, &scaleTuning, 0.0) +
+        extraSemitones;
+    const double pitchRatio = sazar::MicrotuningEngine::semitonesToPitchRatio(semitoneOffset);
+
+    sazar::InstrumentEngine::noteOn(
+        voices, activeZone, midiNote, vel, currentSampleRate, 0.0, noteAgeCounter);
+
+    for (auto& v : voices) {
+        if (v.active && v.midiNote == midiNote && v.age == noteAgeCounter) {
+            const double srcRate = (currentSample.sampleRate > 0)
+                ? static_cast<double>(currentSample.sampleRate)
+                : currentSampleRate;
+            v.playback.pitchRatio = pitchRatio * (srcRate / currentSampleRate);
+            break;
+        }
+    }
+}
+
+void SazarAudioProcessor::releaseVoiceByNote(int midiNote) {
+    if (midiNote < 0 || midiNote >= 128) {
+        return;
+    }
+    auto& cnt = activeNoteCounts[static_cast<size_t>(midiNote)];
+    if (cnt.load() > 0) {
+        cnt.fetch_sub(1);
+    }
+    sazar::InstrumentEngine::noteOff(voices, midiNote);
+}
+
+void SazarAudioProcessor::updateAccompanimentFromHeldNotes() {
+    int lowestNote = -1;
+    std::array<int, 4> notes {};
+    int count = 0;
+
+    for (int n = 0; n < 60; ++n) {
+        if (heldLeftNotes[static_cast<size_t>(n)]) {
+            if (lowestNote < 0) {
+                lowestNote = n;
+            }
+            if (count < 4) {
+                notes[static_cast<size_t>(count++)] = n;
+            }
+        }
+    }
+
+    if (lowestNote < 0 || count < 2) {
+        activeChordRoot = -1;
+        activeChordSize = 0;
+        if (lastAccompBassNote >= 0) {
+            releaseVoiceByNote(lastAccompBassNote);
+            lastAccompBassNote = -1;
+        }
+        for (int& cn : lastAccompChordNotes) {
+            if (cn >= 0) {
+                releaseVoiceByNote(cn);
+                cn = -1;
+            }
+        }
+        return;
+    }
+
+    activeChordRoot = lowestNote;
+    activeChordSize = count;
+    const int d1 = (notes[1] - notes[0] + 120) % 12;
+    if (count >= 3) {
+        const int d2 = (notes[2] - notes[0] + 120) % 12;
+        if (d1 == 3 && d2 == 7) {
+            activeChordIntervals = { 0, 3, 7, 12 };
+        } else if (d1 == 3 && d2 == 6) {
+            activeChordIntervals = { 0, 3, 6, 12 };
+        } else {
+            activeChordIntervals = { 0, 4, 7, 12 };
+        }
+    } else {
+        activeChordIntervals = { 0, (d1 == 3 ? 3 : 4), 7, 12 };
+    }
+}
+
+void SazarAudioProcessor::stepAccompaniment(size_t numFrames) {
+    if (!autoAccompEnabled.load() || activeChordRoot < 0 || activeChordSize < 2) {
+        return;
+    }
+
+    constexpr double kStepsPerSecond = (110.0 / 60.0) * 2.0;
+    const double samplesPerStep = std::max(1.0, currentSampleRate / kStepsPerSecond);
+
+    accompStepPhaseSamples += static_cast<double>(numFrames);
+    while (accompStepPhaseSamples >= samplesPerStep) {
+        accompStepPhaseSamples -= samplesPerStep;
+
+        if (lastAccompBassNote >= 0) {
+            releaseVoiceByNote(lastAccompBassNote);
+            lastAccompBassNote = -1;
+        }
+        for (int& cn : lastAccompChordNotes) {
+            if (cn >= 0) {
+                releaseVoiceByNote(cn);
+                cn = -1;
+            }
+        }
+
+        const int rootPc = ((activeChordRoot % 12) + 12) % 12;
+        const int bassNote = std::clamp(36 + rootPc, 24, 59);
+        const int bassOctaveShift = (accompBeatStep % 4 == 2) ? 7 : 0;
+        const int playedBass = std::clamp(bassNote + bassOctaveShift, 24, 59);
+
+        triggerVoiceWithPitch(playedBass, 96, 0.0);
+        lastAccompBassNote = playedBass;
+
+        if (accompBeatStep % 2 == 1 || accompBeatStep % 8 == 0) {
+            const int baseChordNote = std::clamp(60 + rootPc, 48, 84);
+            for (int k = 0; k < 3; ++k) {
+                const int noteToPlay = std::clamp(baseChordNote + activeChordIntervals[static_cast<size_t>(k)], 36, 96);
+                triggerVoiceWithPitch(noteToPlay, 76, 0.0);
+                lastAccompChordNotes[static_cast<size_t>(k)] = noteToPlay;
+            }
+        }
+
+        accompBeatStep = (accompBeatStep + 1) % 8;
+    }
 }
 
 void SazarAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
@@ -97,51 +269,45 @@ void SazarAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     fxParams.delayMix = (delayMixParam != nullptr) ? delayMixParam->load() : fxParams.delayMix;
 
     const float eCents = (quarterToneEParam != nullptr) ? quarterToneEParam->load() : 0.0f;
-    sazar::MicrotuningEngine::setNoteClassCents(scaleTuning, 4, eCents);
+    if (currentScaleId == OrientalScaleId::Equal12) {
+        sazar::MicrotuningEngine::setNoteClassCents(scaleTuning, 4, eCents);
+    }
 
     for (const auto metadata : midiMessages) {
         const auto msg = metadata.getMessage();
         if (msg.isNoteOn()) {
-            ++noteAgeCounter;
             const int note = msg.getNoteNumber();
-            const uint8_t vel = static_cast<uint8_t>(std::clamp<int>(msg.getVelocity(), 0, 127));
-            if (note >= 0 && note < 128) {
-                activeNoteCounts[static_cast<size_t>(note)].fetch_add(1);
-            }
-            const double semitoneOffset =
-                sazar::MicrotuningEngine::getSemitoneOffset(note, activeZone.rootMidiNote, &scaleTuning, 0.0);
-            const double pitchRatio = sazar::MicrotuningEngine::semitonesToPitchRatio(semitoneOffset);
-
-            sazar::InstrumentEngine::noteOn(
-                voices, activeZone, note, vel, currentSampleRate, 0.0, noteAgeCounter);
-
-            for (auto& v : voices) {
-                if (v.active && v.midiNote == note && v.age == noteAgeCounter) {
-                    const double srcRate = (currentSample.sampleRate > 0)
-                        ? static_cast<double>(currentSample.sampleRate)
-                        : currentSampleRate;
-                    v.playback.pitchRatio = pitchRatio * (srcRate / currentSampleRate);
-                    break;
-                }
+            const int vel = std::clamp<int>(msg.getVelocity(), 1, 127);
+            if (autoAccompEnabled.load() && note < 60 && note >= 0) {
+                heldLeftNotes[static_cast<size_t>(note)] = true;
+                updateAccompanimentFromHeldNotes();
+            } else {
+                triggerVoiceWithPitch(note, vel, 0.0);
             }
         } else if (msg.isNoteOff()) {
             const int note = msg.getNoteNumber();
-            if (note >= 0 && note < 128) {
-                auto& cnt = activeNoteCounts[static_cast<size_t>(note)];
-                if (cnt.load() > 0) {
-                    cnt.fetch_sub(1);
-                }
+            if (autoAccompEnabled.load() && note < 60 && note >= 0) {
+                heldLeftNotes[static_cast<size_t>(note)] = false;
+                updateAccompanimentFromHeldNotes();
+            } else {
+                releaseVoiceByNote(note);
             }
-            sazar::InstrumentEngine::noteOff(voices, note);
         } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
             sazar::InstrumentEngine::allNotesOff(voices);
             for (auto& n : activeNoteCounts) {
                 n.store(0);
             }
+            heldLeftNotes.fill(false);
+            activeChordRoot = -1;
+            activeChordSize = 0;
+            lastAccompBassNote = -1;
+            lastAccompChordNotes.fill(-1);
         }
     }
 
     const size_t frames = static_cast<size_t>(numSamples);
+    stepAccompaniment(frames);
+
     sazar::InstrumentEngine::renderBlock(
         voices, activeZone, envelope, currentSampleRate, frames, renderBufferStereo);
     sazar::EffectsEngine::processStereoInPlace(
@@ -210,6 +376,8 @@ void SazarAudioProcessor::changeProgramName(int, const juce::String&) {}
 
 void SazarAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
     auto state = apvts.copyState();
+    state.setProperty("scaleId", static_cast<int>(currentScaleId), nullptr);
+    state.setProperty("autoAccomp", autoAccompEnabled.load(), nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, destData);
 }
@@ -220,7 +388,13 @@ void SazarAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
     }
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType())) {
-        apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
+        auto vt = juce::ValueTree::fromXml(*xmlState);
+        apvts.replaceState(vt);
+        const int savedScale = vt.getProperty("scaleId", 0);
+        if (savedScale >= 0 && savedScale <= 5) {
+            applyOrientalScale(static_cast<OrientalScaleId>(savedScale));
+        }
+        autoAccompEnabled.store(static_cast<bool>(vt.getProperty("autoAccomp", false)));
     }
 }
 
@@ -248,9 +422,18 @@ void SazarAudioProcessor::setQuarterToneOffset(int pitchClass0To11, float cents)
 }
 
 void SazarAudioProcessor::resetAllQuarterTones() {
+    currentScaleId = OrientalScaleId::Equal12;
     sazar::MicrotuningEngine::resetToEqualTemperament(scaleTuning);
     if (auto* param = apvts.getParameter("quarterToneE")) {
         param->setValueNotifyingHost(param->convertTo0to1(0.0f));
+    }
+}
+
+void SazarAudioProcessor::applyOrientalScale(OrientalScaleId scaleId) {
+    currentScaleId = scaleId;
+    applyScalePresetCents(scaleId, scaleTuning);
+    if (auto* param = apvts.getParameter("quarterToneE")) {
+        param->setValueNotifyingHost(param->convertTo0to1(scaleTuning.centsPerNote[4]));
     }
 }
 
@@ -259,6 +442,11 @@ void SazarAudioProcessor::panicAllNotesOff() {
     for (auto& n : activeNoteCounts) {
         n.store(0);
     }
+    heldLeftNotes.fill(false);
+    activeChordRoot = -1;
+    activeChordSize = 0;
+    lastAccompBassNote = -1;
+    lastAccompChordNotes.fill(-1);
 }
 
 void SazarAudioProcessor::setGain(float newGain) {
@@ -289,24 +477,11 @@ void SazarAudioProcessor::triggerUiNoteOn(int midiNote, int velocity) {
     if (midiNote < 0 || midiNote >= 128) {
         return;
     }
-    ++noteAgeCounter;
-    activeNoteCounts[static_cast<size_t>(midiNote)].fetch_add(1);
-    const uint8_t vel = static_cast<uint8_t>(std::clamp<int>(velocity, 1, 127));
-    const double semitoneOffset =
-        sazar::MicrotuningEngine::getSemitoneOffset(midiNote, activeZone.rootMidiNote, &scaleTuning, 0.0);
-    const double pitchRatio = sazar::MicrotuningEngine::semitonesToPitchRatio(semitoneOffset);
-
-    sazar::InstrumentEngine::noteOn(
-        voices, activeZone, midiNote, vel, currentSampleRate, 0.0, noteAgeCounter);
-
-    for (auto& v : voices) {
-        if (v.active && v.midiNote == midiNote && v.age == noteAgeCounter) {
-            const double srcRate = (currentSample.sampleRate > 0)
-                ? static_cast<double>(currentSample.sampleRate)
-                : currentSampleRate;
-            v.playback.pitchRatio = pitchRatio * (srcRate / currentSampleRate);
-            break;
-        }
+    if (autoAccompEnabled.load() && midiNote < 60) {
+        heldLeftNotes[static_cast<size_t>(midiNote)] = true;
+        updateAccompanimentFromHeldNotes();
+    } else {
+        triggerVoiceWithPitch(midiNote, velocity, 0.0);
     }
 }
 
@@ -314,11 +489,12 @@ void SazarAudioProcessor::triggerUiNoteOff(int midiNote) {
     if (midiNote < 0 || midiNote >= 128) {
         return;
     }
-    auto& cnt = activeNoteCounts[static_cast<size_t>(midiNote)];
-    if (cnt.load() > 0) {
-        cnt.fetch_sub(1);
+    if (autoAccompEnabled.load() && midiNote < 60) {
+        heldLeftNotes[static_cast<size_t>(midiNote)] = false;
+        updateAccompanimentFromHeldNotes();
+    } else {
+        releaseVoiceByNote(midiNote);
     }
-    sazar::InstrumentEngine::noteOff(voices, midiNote);
 }
 
 bool SazarAudioProcessor::isNoteLit(int midiNote) const noexcept {
