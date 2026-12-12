@@ -1,10 +1,36 @@
 #include "PluginEditor.h"
 
+namespace {
+constexpr int kNumWhiteKeys = 15; // C3 to C5
+const int kWhiteMidiNotes[kNumWhiteKeys] = {
+    48, 50, 52, 53, 55, 57, 59,
+    60, 62, 64, 65, 67, 69, 71, 72
+};
+
+bool isBlackSemitone(int note) noexcept {
+    const int pc = note % 12;
+    return pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
+}
+} // namespace
+
 SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
     : AudioProcessorEditor(&p), audioProcessor(p) {
-    setSize(560, 340);
+    setSize(580, 410);
 
-    addAndMakeVisible(loadWavButton);
+    const auto goldFill = juce::Colour(0xff5c3b09);
+    const auto goldBright = juce::Colour(0xffffd166);
+    const auto crimsonFill = juce::Colour(0xff691422);
+
+    auto styleButton = [&](juce::TextButton& btn, juce::Colour fill, juce::Colour border) {
+        btn.setColour(juce::TextButton::buttonColourId, fill);
+        btn.setColour(juce::TextButton::buttonOnColourId, border);
+        btn.setColour(juce::TextButton::textColourOffId, goldBright);
+        btn.setColour(juce::TextButton::textColourOnId, juce::Colour(0xff1b0c09));
+        btn.setColour(juce::ComboBox::outlineColourId, border);
+        addAndMakeVisible(btn);
+    };
+
+    styleButton(loadWavButton, goldFill, goldBright);
     loadWavButton.onClick = [this]() {
         juce::FileChooser chooser("Select WAV Sample", {}, "*.wav");
         chooser.launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -17,7 +43,7 @@ SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
             });
     };
 
-    addAndMakeVisible(quarterToneEButton);
+    styleButton(quarterToneEButton, crimsonFill, goldBright);
     quarterToneEButton.onClick = [this]() {
         const float current = audioProcessor.getScaleTuning().centsPerNote[4];
         const float next = (current < -10.0f) ? 0.0f : -50.0f;
@@ -25,63 +51,277 @@ SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
         repaint();
     };
 
-    addAndMakeVisible(resetTuningButton);
+    styleButton(resetTuningButton, goldFill, juce::Colour(0xffd4af37));
     resetTuningButton.onClick = [this]() {
         audioProcessor.resetAllQuarterTones();
         repaint();
     };
 
-    addAndMakeVisible(panicButton);
+    styleButton(panicButton, crimsonFill, juce::Colour(0xffff5964));
     panicButton.onClick = [this]() {
         audioProcessor.panicAllNotesOff();
+        if (pressedUiNote >= 0) {
+            audioProcessor.triggerUiNoteOff(pressedUiNote);
+            pressedUiNote = -1;
+        }
+        repaint();
+    };
+
+    auto styleSlider = [&](juce::Slider& slider) {
+        slider.setSliderStyle(juce::Slider::LinearHorizontal);
+        slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 76, 20);
+        slider.setColour(juce::Slider::thumbColourId, goldBright);
+        slider.setColour(juce::Slider::trackColourId, juce::Colour(0xff8c1d2d));
+        slider.setColour(juce::Slider::backgroundColourId, juce::Colour(0xff2b1414));
+        slider.setColour(juce::Slider::textBoxTextColourId, goldBright);
+        slider.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xff220d10));
+        slider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colour(0xffc9972c));
+        addAndMakeVisible(slider);
     };
 
     gainSlider.setRange(0.0, 2.0, 0.01);
-    gainSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 20);
-    addAndMakeVisible(gainSlider);
+    styleSlider(gainSlider);
 
     panSlider.setRange(-1.0, 1.0, 0.01);
-    panSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 20);
-    addAndMakeVisible(panSlider);
+    styleSlider(panSlider);
 
     delaySlider.setRange(0.0, 1.0, 0.01);
-    delaySlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 20);
-    addAndMakeVisible(delaySlider);
+    styleSlider(delaySlider);
 
     auto& state = audioProcessor.getApvts();
     gainAttachment = std::make_unique<SliderAttachment>(state, "gain", gainSlider);
     panAttachment = std::make_unique<SliderAttachment>(state, "pan", panSlider);
     delayAttachment = std::make_unique<SliderAttachment>(state, "delayMix", delaySlider);
+
+    startTimerHz(30);
+}
+
+void SazarAudioProcessorEditor::timerCallback() {
+    repaint(keyboardBounds.toNearestInt());
+}
+
+void SazarAudioProcessorEditor::drawOrientalBackdrop(juce::Graphics& g) {
+    juce::ColourGradient bgGrad(
+        juce::Colour(0xff24090e), 0.0f, 0.0f,
+        juce::Colour(0xff120608), 0.0f, static_cast<float>(getHeight()), false);
+    bgGrad.addColour(0.55, juce::Colour(0xff381016));
+    g.fillAll(juce::Colour(0xff120608));
+    g.setGradientFill(bgGrad);
+    g.fillRect(getLocalBounds());
+
+    const auto outerBounds = getLocalBounds().toFloat().reduced(8.0f);
+    const auto innerBounds = outerBounds.reduced(6.0f);
+
+    const auto goldStroke = juce::Colour(0xffe5b84b);
+    const auto crimsonAccent = juce::Colour(0xff9e1b2e);
+
+    g.setColour(goldStroke);
+    g.drawRoundedRectangle(outerBounds, 12.0f, 2.5f);
+    g.setColour(goldStroke.withAlpha(0.55f));
+    g.drawRoundedRectangle(innerBounds, 8.0f, 1.2f);
+
+    const float corners[4][2] = {
+        { innerBounds.getX() + 14.0f, innerBounds.getY() + 14.0f },
+        { innerBounds.getRight() - 14.0f, innerBounds.getY() + 14.0f },
+        { innerBounds.getX() + 14.0f, innerBounds.getBottom() - 14.0f },
+        { innerBounds.getRight() - 14.0f, innerBounds.getBottom() - 14.0f }
+    };
+
+    for (const auto& c : corners) {
+        juce::Path diamond;
+        diamond.addQuadrilateral(
+            c[0], c[1] - 8.0f,
+            c[0] + 8.0f, c[1],
+            c[0], c[1] + 8.0f,
+            c[0] - 8.0f, c[1]);
+        g.setColour(crimsonAccent.withAlpha(0.85f));
+        g.fillPath(diamond);
+        g.setColour(goldStroke.withAlpha(0.85f));
+        g.strokePath(diamond, juce::PathStrokeType(1.3f));
+    }
+
+    const float lineY = 50.0f;
+    g.setColour(crimsonAccent.withAlpha(0.75f));
+    g.drawLine(24.0f, lineY, static_cast<float>(getWidth()) - 24.0f, lineY, 2.0f);
+    g.setColour(goldStroke.withAlpha(0.65f));
+    g.drawLine(42.0f, lineY + 3.0f, static_cast<float>(getWidth()) - 42.0f, lineY + 3.0f, 1.0f);
+}
+
+void SazarAudioProcessorEditor::drawGoldenKeyboard(juce::Graphics& g) {
+    if (keyboardBounds.isEmpty()) {
+        return;
+    }
+
+    g.setColour(juce::Colour(0xff1b080b));
+    g.fillRoundedRectangle(keyboardBounds.expanded(3.0f), 6.0f);
+    g.setColour(juce::Colour(0xffe5b84b));
+    g.drawRoundedRectangle(keyboardBounds.expanded(3.0f), 6.0f, 1.5f);
+
+    const float whiteW = keyboardBounds.getWidth() / static_cast<float>(kNumWhiteKeys);
+    const float whiteH = keyboardBounds.getHeight();
+
+    const juce::Colour activeGoldTop(0xffffea9f);
+    const juce::Colour activeGoldBottom(0xffd49b1a);
+    const juce::Colour restWhiteTop(0xfffaf3e3);
+    const juce::Colour restWhiteBottom(0xffe7d5b5);
+
+    for (int i = 0; i < kNumWhiteKeys; ++i) {
+        const int note = kWhiteMidiNotes[i];
+        const bool lit = audioProcessor.isNoteLit(note);
+        juce::Rectangle<float> kr(
+            keyboardBounds.getX() + static_cast<float>(i) * whiteW,
+            keyboardBounds.getY(),
+            whiteW - 1.0f,
+            whiteH);
+
+        juce::ColourGradient grad(
+            lit ? activeGoldTop : restWhiteTop, kr.getX(), kr.getY(),
+            lit ? activeGoldBottom : restWhiteBottom, kr.getX(), kr.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(kr, 3.0f);
+
+        g.setColour(lit ? juce::Colour(0xfffff8d6) : juce::Colour(0xff5a2b20));
+        g.drawRoundedRectangle(kr, 3.0f, lit ? 2.0f : 1.0f);
+
+        if (lit) {
+            g.setColour(juce::Colour(0xffffd166).withAlpha(0.45f));
+            g.fillRoundedRectangle(kr.reduced(2.0f), 4.0f);
+        }
+    }
+
+    const float blackW = whiteW * 0.62f;
+    const float blackH = whiteH * 0.62f;
+
+    for (int i = 0; i < kNumWhiteKeys - 1; ++i) {
+        const int note = kWhiteMidiNotes[i];
+        const int nextNote = kWhiteMidiNotes[i + 1];
+        if (nextNote - note == 2) {
+            const int blackNote = note + 1;
+            const bool lit = audioProcessor.isNoteLit(blackNote);
+            const float xCenter = keyboardBounds.getX() + (static_cast<float>(i) + 1.0f) * whiteW;
+            juce::Rectangle<float> br(
+                xCenter - blackW * 0.5f,
+                keyboardBounds.getY(),
+                blackW,
+                blackH);
+
+            juce::ColourGradient bGrad(
+                lit ? juce::Colour(0xffffd166) : juce::Colour(0xff2c1215), br.getX(), br.getY(),
+                lit ? juce::Colour(0xffb87900) : juce::Colour(0xff120507), br.getX(), br.getBottom(), false);
+            g.setGradientFill(bGrad);
+            g.fillRoundedRectangle(br, 3.0f);
+
+            g.setColour(lit ? juce::Colour(0xfffff2b2) : juce::Colour(0xffc9972c).withAlpha(0.75f));
+            g.drawRoundedRectangle(br, 3.0f, lit ? 1.8f : 1.0f);
+        }
+    }
+}
+
+int SazarAudioProcessorEditor::hitTestKeyboard(juce::Point<float> pos) const {
+    if (!keyboardBounds.contains(pos)) {
+        return -1;
+    }
+
+    const float whiteW = keyboardBounds.getWidth() / static_cast<float>(kNumWhiteKeys);
+    const float blackW = whiteW * 0.62f;
+    const float blackH = keyboardBounds.getHeight() * 0.62f;
+
+    if (pos.y <= keyboardBounds.getY() + blackH) {
+        for (int i = 0; i < kNumWhiteKeys - 1; ++i) {
+            const int note = kWhiteMidiNotes[i];
+            const int nextNote = kWhiteMidiNotes[i + 1];
+            if (nextNote - note == 2) {
+                const float xCenter = keyboardBounds.getX() + (static_cast<float>(i) + 1.0f) * whiteW;
+                juce::Rectangle<float> br(
+                    xCenter - blackW * 0.5f,
+                    keyboardBounds.getY(),
+                    blackW,
+                    blackH);
+                if (br.contains(pos)) {
+                    const int blackNote = note + 1;
+                    if (isBlackSemitone(blackNote)) {
+                        return blackNote;
+                    }
+                }
+            }
+        }
+    }
+
+    const int whiteIdx = static_cast<int>((pos.x - keyboardBounds.getX()) / whiteW);
+    if (whiteIdx >= 0 && whiteIdx < kNumWhiteKeys) {
+        return kWhiteMidiNotes[whiteIdx];
+    }
+    return -1;
+}
+
+void SazarAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
+    const int note = hitTestKeyboard(e.position);
+    if (note >= 0) {
+        pressedUiNote = note;
+        audioProcessor.triggerUiNoteOn(note, 110);
+        repaint(keyboardBounds.toNearestInt());
+    }
+}
+
+void SazarAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
+    const int note = hitTestKeyboard(e.position);
+    if (note != pressedUiNote) {
+        if (pressedUiNote >= 0) {
+            audioProcessor.triggerUiNoteOff(pressedUiNote);
+        }
+        pressedUiNote = note;
+        if (pressedUiNote >= 0) {
+            audioProcessor.triggerUiNoteOn(pressedUiNote, 110);
+        }
+        repaint(keyboardBounds.toNearestInt());
+    }
+}
+
+void SazarAudioProcessorEditor::mouseUp(const juce::MouseEvent&) {
+    if (pressedUiNote >= 0) {
+        audioProcessor.triggerUiNoteOff(pressedUiNote);
+        pressedUiNote = -1;
+        repaint(keyboardBounds.toNearestInt());
+    }
 }
 
 void SazarAudioProcessorEditor::paint(juce::Graphics& g) {
-    g.fillAll(juce::Colour(0xff14171f));
-    g.setColour(juce::Colours::white);
-    g.setFont(22.0f);
-    g.drawText("SAZAR ORIENTAL ENGINE", getLocalBounds().removeFromTop(44), juce::Justification::centred);
+    drawOrientalBackdrop(g);
 
-    g.setFont(13.0f);
-    g.setColour(juce::Colour(0xffb8c0cc));
+    g.setColour(juce::Colour(0xffffdf85));
+    g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
+    g.drawText("SAZAR ORIENTAL ENGINE", 0, 12, getWidth(), 30, juce::Justification::centred);
+
+    g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+    g.setColour(juce::Colour(0xfff5d78e));
     const juce::String sampleStatus = audioProcessor.getLoadedSample().loaded
-        ? "Sample Loaded"
-        : "No WAV Loaded";
-    g.drawText(sampleStatus, 24, 120, 500, 24, juce::Justification::centredLeft);
+        ? "Sample: Loaded"
+        : "Sample: None (Load WAV)";
+    g.drawText(sampleStatus, 26, 108, 270, 22, juce::Justification::centredLeft);
 
     const float eCents = audioProcessor.getScaleTuning().centsPerNote[4];
-    g.drawText("E Tuning: " + juce::String(eCents, 1) + " cents", 24, 144, 500, 24, juce::Justification::centredLeft);
+    g.setColour(juce::Colour(0xffff8fa3));
+    g.drawText("E Quarter-Tone: " + juce::String(eCents, 1) + " cents",
+               280, 108, 274, 22, juce::Justification::centredRight);
 
-    g.drawText("Gain", 24, 174, 150, 20, juce::Justification::centred);
-    g.drawText("Pan", 194, 174, 150, 20, juce::Justification::centred);
-    g.drawText("Delay Mix", 364, 174, 150, 20, juce::Justification::centred);
+    g.setColour(juce::Colour(0xffffdf85));
+    g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
+    g.drawText("GAIN", 26, 138, 170, 18, juce::Justification::centred);
+    g.drawText("PAN", 205, 138, 170, 18, juce::Justification::centred);
+    g.drawText("DELAY MIX", 384, 138, 170, 18, juce::Justification::centred);
+
+    drawGoldenKeyboard(g);
 }
 
 void SazarAudioProcessorEditor::resized() {
-    loadWavButton.setBounds(24, 58, 120, 34);
-    quarterToneEButton.setBounds(154, 58, 180, 34);
-    resetTuningButton.setBounds(344, 58, 110, 34);
-    panicButton.setBounds(464, 58, 72, 34);
+    loadWavButton.setBounds(26, 62, 116, 34);
+    quarterToneEButton.setBounds(150, 62, 186, 34);
+    resetTuningButton.setBounds(344, 62, 122, 34);
+    panicButton.setBounds(474, 62, 80, 34);
 
-    gainSlider.setBounds(24, 198, 150, 90);
-    panSlider.setBounds(194, 198, 150, 90);
-    delaySlider.setBounds(364, 198, 150, 90);
+    gainSlider.setBounds(26, 158, 170, 74);
+    panSlider.setBounds(205, 158, 170, 74);
+    delaySlider.setBounds(384, 158, 170, 74);
+
+    keyboardBounds = juce::Rectangle<float>(26.0f, 248.0f, static_cast<float>(getWidth()) - 52.0f, 132.0f);
 }
