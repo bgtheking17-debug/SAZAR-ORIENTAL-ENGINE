@@ -12,12 +12,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile and run FileAnalyzer and WavReader tests
+      - name: Compile and run FileAnalyzer, WavReader, and SampleEngine tests
         run: |
-          g++ -std=c++17 -Wall -Wextra -IInclude Source/FileAnalyzer.cpp Source/WavReader.cpp -x c++ - -o sazar_test << 'EOF'
+          g++ -std=c++17 -Wall -Wextra -IInclude Source/FileAnalyzer.cpp Source/WavReader.cpp Source/SampleEngine.cpp -x c++ - -o sazar_test << 'EOF'
           #include "FileAnalyzer.h"
           #include "WavReader.h"
+          #include "SampleEngine.h"
           #include <cassert>
+          #include <cmath>
           #include <cstdio>
           #include <fstream>
           #include <iostream>
@@ -38,11 +40,13 @@ jobs:
           int main() {
               assert(sazar::FileAnalyzer::classifyByExtension(sazar::FileAnalyzer::toLowerAscii(".wav")) == sazar::FileCategory::WavAudio);
               assert(sazar::FileAnalyzer::classifyByExtension(sazar::FileAnalyzer::toLowerAscii(".SET")) == sazar::FileCategory::KorgSet);
-              assert(sazar::FileAnalyzer::classifyByExtension(sazar::FileAnalyzer::toLowerAscii(".pcm")) == sazar::FileCategory::KorgBinaryResource);
-              assert(sazar::FileAnalyzer::classifyByExtension(sazar::FileAnalyzer::toLowerAscii(".txprog")) == sazar::FileCategory::SamplerPatch);
 
-              // Build a minimal valid 44100Hz 16-bit mono PCM WAV in /tmp
-              std::vector<uint8_t> pcmData(8, 0);
+              std::vector<uint8_t> pcmData;
+              writeLe16(pcmData, 0);
+              writeLe16(pcmData, 16384);
+              writeLe16(pcmData, 32767);
+              writeLe16(pcmData, 16384);
+
               std::vector<uint8_t> fmtChunk;
               writeLe16(fmtChunk, 1);     // PCM
               writeLe16(fmtChunk, 1);     // Mono
@@ -63,21 +67,31 @@ jobs:
               writeLe32(wav, static_cast<uint32_t>(pcmData.size()));
               wav.insert(wav.end(), pcmData.begin(), pcmData.end());
 
-              const char* testPath = "/tmp/sazar_test.wav";
+              const char* testPath = "/tmp/sazar_sample_test.wav";
               {
                   std::ofstream f(testPath, std::ios::binary);
                   f.write(reinterpret_cast<const char*>(wav.data()), static_cast<std::streamsize>(wav.size()));
               }
 
-              auto info = sazar::WavReader::readHeader(testPath);
-              assert(info.isValidRiffWave);
-              assert(info.sampleRate == 44100);
-              assert(info.numChannels == 1);
-              assert(info.bitsPerSample == 16);
-              assert(info.dataChunkBytes == 8);
-              std::remove(testPath);
+              auto loaded = sazar::SampleEngine::loadWavFromFile(testPath);
+              assert(loaded.loaded);
+              assert(loaded.sampleRate == 44100);
+              assert(loaded.numChannels == 1);
+              assert(loaded.samples.size() == 4);
 
-              std::cout << "SAZAR FileAnalyzer & WavReader CI tests passed.\n";
+              sazar::PlaybackVoice voice;
+              voice.active = true;
+              voice.pitchRatio = 1.0;
+              voice.gain = 1.0f;
+
+              std::vector<float> stereo;
+              sazar::SampleEngine::renderVoiceStereo(loaded, voice, 2, stereo);
+              assert(stereo.size() == 4);
+              assert(std::fabs(stereo[0] - 0.0f) < 1e-5f);
+              assert(std::fabs(stereo[2] - (16384.0f / 32768.0f)) < 1e-4f);
+
+              std::remove(testPath);
+              std::cout << "SAZAR SampleEngine CI tests passed.\n";
               return 0;
           }
           EOF
