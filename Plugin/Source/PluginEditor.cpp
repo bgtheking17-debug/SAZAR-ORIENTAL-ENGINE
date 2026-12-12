@@ -2,7 +2,7 @@
 
 SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
     : AudioProcessorEditor(&p), audioProcessor(p) {
-    setSize(520, 320);
+    setSize(560, 340);
 
     addAndMakeVisible(loadWavButton);
     loadWavButton.onClick = [this]() {
@@ -25,19 +25,33 @@ SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
         repaint();
     };
 
-    gainSlider.setRange(0.0, 2.0, 0.01);
-    gainSlider.setValue(audioProcessor.getEffectsParams().gain, juce::dontSendNotification);
-    gainSlider.onValueChange = [this]() {
-        audioProcessor.setGain(static_cast<float>(gainSlider.getValue()));
+    addAndMakeVisible(resetTuningButton);
+    resetTuningButton.onClick = [this]() {
+        audioProcessor.resetAllQuarterTones();
+        repaint();
     };
+
+    addAndMakeVisible(panicButton);
+    panicButton.onClick = [this]() {
+        audioProcessor.panicAllNotesOff();
+    };
+
+    gainSlider.setRange(0.0, 2.0, 0.01);
+    gainSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 20);
     addAndMakeVisible(gainSlider);
 
+    panSlider.setRange(-1.0, 1.0, 0.01);
+    panSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 20);
+    addAndMakeVisible(panSlider);
+
     delaySlider.setRange(0.0, 1.0, 0.01);
-    delaySlider.setValue(audioProcessor.getEffectsParams().delayMix, juce::dontSendNotification);
-    delaySlider.onValueChange = [this]() {
-        audioProcessor.setDelayMix(static_cast<float>(delaySlider.getValue()));
-    };
+    delaySlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 20);
     addAndMakeVisible(delaySlider);
+
+    auto& state = audioProcessor.getApvts();
+    gainAttachment = std::make_unique<SliderAttachment>(state, "gain", gainSlider);
+    panAttachment = std::make_unique<SliderAttachment>(state, "pan", panSlider);
+    delayAttachment = std::make_unique<SliderAttachment>(state, "delayMix", delaySlider);
 }
 
 void SazarAudioProcessorEditor::paint(juce::Graphics& g) {
@@ -51,12 +65,23 @@ void SazarAudioProcessorEditor::paint(juce::Graphics& g) {
     const juce::String sampleStatus = audioProcessor.getLoadedSample().loaded
         ? "Sample Loaded"
         : "No WAV Loaded";
-    g.drawText(sampleStatus, 24, 150, 470, 24, juce::Justification::centredLeft);
+    g.drawText(sampleStatus, 24, 120, 500, 24, juce::Justification::centredLeft);
+
+    const float eCents = audioProcessor.getScaleTuning().centsPerNote[4];
+    g.drawText("E Tuning: " + juce::String(eCents, 1) + " cents", 24, 144, 500, 24, juce::Justification::centredLeft);
+
+    g.drawText("Gain", 24, 174, 150, 20, juce::Justification::centred);
+    g.drawText("Pan", 194, 174, 150, 20, juce::Justification::centred);
+    g.drawText("Delay Mix", 364, 174, 150, 20, juce::Justification::centred);
 }
 
 void SazarAudioProcessorEditor::resized() {
-    loadWavButton.setBounds(24, 60, 150, 34);
-    quarterToneEButton.setBounds(190, 60, 200, 34);
-    gainSlider.setBounds(24, 190, 220, 28);
-    delaySlider.setBounds(270, 190, 220, 28);
+    loadWavButton.setBounds(24, 58, 120, 34);
+    quarterToneEButton.setBounds(154, 58, 180, 34);
+    resetTuningButton.setBounds(344, 58, 110, 34);
+    panicButton.setBounds(464, 58, 72, 34);
+
+    gainSlider.setBounds(24, 198, 150, 90);
+    panSlider.setBounds(194, 198, 150, 90);
+    delaySlider.setBounds(364, 198, 150, 90);
 }
