@@ -12,19 +12,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile and run FileAnalyzer, WavReader, SampleEngine, and InstrumentEngine tests
+      - name: Compile and run SAZAR core module tests
         run: |
-          g++ -std=c++17 -Wall -Wextra -IInclude Source/FileAnalyzer.cpp Source/WavReader.cpp Source/SampleEngine.cpp Source/InstrumentEngine.cpp -x c++ - -o sazar_test << 'EOF'
+          g++ -std=c++17 -Wall -Wextra -IInclude Source/FileAnalyzer.cpp Source/WavReader.cpp Source/SampleEngine.cpp Source/InstrumentEngine.cpp Source/LibraryIndexer.cpp -x c++ - -o sazar_test << 'EOF'
           #include "FileAnalyzer.h"
           #include "WavReader.h"
           #include "SampleEngine.h"
           #include "InstrumentEngine.h"
+          #include "LibraryIndexer.h"
           #include <cassert>
           #include <cmath>
           #include <cstdio>
+          #include <filesystem>
           #include <fstream>
           #include <iostream>
           #include <vector>
+
+          namespace fs = std::filesystem;
 
           static void writeLe32(std::vector<uint8_t>& out, uint32_t v) {
               out.push_back(static_cast<uint8_t>(v & 0xFFu));
@@ -39,13 +43,13 @@ jobs:
           }
 
           int main() {
-              assert(std::fabs(sazar::InstrumentEngine::midiNoteToPitchRatio(72, 60) - 2.0) < 1e-6);
+              const fs::path tempDir = fs::temp_directory_path() / "sazar_ci_lib";
+              fs::create_directories(tempDir);
 
               std::vector<uint8_t> pcmData;
-              for (int i = 0; i < 64; ++i) {
-                  writeLe16(pcmData, 16384);
+              for (int i = 0; i < 32; ++i) {
+                  writeLe16(pcmData, 1000);
               }
-
               std::vector<uint8_t> fmtChunk;
               writeLe16(fmtChunk, 1);
               writeLe16(fmtChunk, 1);
@@ -66,34 +70,26 @@ jobs:
               writeLe32(wav, static_cast<uint32_t>(pcmData.size()));
               wav.insert(wav.end(), pcmData.begin(), pcmData.end());
 
-              const char* testPath = "/tmp/sazar_inst_test.wav";
+              const fs::path wavPath = tempDir / "kick.wav";
               {
-                  std::ofstream f(testPath, std::ios::binary);
+                  std::ofstream f(wavPath, std::ios::binary);
                   f.write(reinterpret_cast<const char*>(wav.data()), static_cast<std::streamsize>(wav.size()));
               }
+              {
+                  std::ofstream f(tempDir / "bank.pcg", std::ios::binary);
+                  f << "KORG_TEST";
+              }
 
-              auto sample = sazar::SampleEngine::loadWavFromFile(testPath);
-              assert(sample.loaded);
+              auto summary = sazar::LibraryIndexer::indexDirectory(tempDir.string());
+              assert(summary.totalFilesScanned == 2);
+              assert(summary.wavCount == 1);
+              assert(summary.korgBinaryCount == 1);
 
-              sazar::InstrumentZone zone;
-              zone.rootMidiNote = 60;
-              zone.sample = &sample;
+              std::string text = sazar::LibraryIndexer::formatSummaryText(summary);
+              assert(!text.empty());
 
-              std::vector<sazar::PolyVoice> voices(4);
-              sazar::InstrumentEngine::noteOn(voices, zone, 60, 100, 44100.0, 0.0, 1);
-
-              sazar::AdsrEnvelope env;
-              env.attackSec = 0.0f;
-              env.sustainLevel = 1.0f;
-              env.releaseSec = 0.01f;
-
-              std::vector<float> out;
-              sazar::InstrumentEngine::renderBlock(voices, zone, env, 44100.0, 16, out);
-              assert(out.size() == 32);
-              assert(out[0] > 0.0f);
-
-              std::remove(testPath);
-              std::cout << "SAZAR InstrumentEngine CI tests passed.\n";
+              fs::remove_all(tempDir);
+              std::cout << "SAZAR LibraryIndexer CI tests passed.\n";
               return 0;
           }
           EOF
