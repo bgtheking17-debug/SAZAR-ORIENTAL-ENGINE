@@ -130,5 +130,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SAZAR-VST3-Windows-x64
-          path: build_vst3/Plugin/SazarOrientalEngine_artefacts/Release/VST3/SAZAR.vst3
+          path: |
+            build_vst3/**/*.vst3/**
+            build_vst3/**/*.vst3
           if-no-files-found: error
