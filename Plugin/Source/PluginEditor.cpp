@@ -15,7 +15,7 @@ bool isBlackSemitone(int note) noexcept {
 
 SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
     : AudioProcessorEditor(&p), audioProcessor(p) {
-    setSize(580, 430);
+    setSize(580, 460);
 
     const auto goldFill = juce::Colour(0xff5c3b09);
     const auto goldBright = juce::Colour(0xffffd166);
@@ -32,15 +32,39 @@ SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
 
     styleButton(loadWavButton, goldFill, goldBright);
     loadWavButton.onClick = [this]() {
-        juce::FileChooser chooser("Select WAV Sample", {}, "*.wav");
-        chooser.launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-            [this](const juce::FileChooser& fc) {
-                const auto result = fc.getResult();
-                if (result.existsAsFile()) {
-                    audioProcessor.loadSampleFile(result);
-                    repaint();
-                }
-            });
+        activeFileChooser = std::make_shared<juce::FileChooser>(
+            "Select WAV Sample",
+            juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+            "*.wav");
+
+        auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+        auto chooserPtr = activeFileChooser;
+        chooserPtr->launchAsync(chooserFlags, [this, chooserPtr](const juce::FileChooser& fc) {
+            const auto result = fc.getResult();
+            if (result.existsAsFile() && audioProcessor.loadSampleFile(result)) {
+                repaint();
+            }
+            activeFileChooser.reset();
+        });
+    };
+
+    styleButton(loadFolderButton, goldFill, goldBright);
+    loadFolderButton.onClick = [this]() {
+        activeFileChooser = std::make_shared<juce::FileChooser>(
+            "Select Pa5X / Pa4X WAV Folder",
+            juce::File::getSpecialLocation(juce::File::userMusicDirectory));
+
+        auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
+        auto chooserPtr = activeFileChooser;
+        chooserPtr->launchAsync(chooserFlags, [this, chooserPtr](const juce::FileChooser& fc) {
+            const auto dir = fc.getResult();
+            if (dir.isDirectory()) {
+                audioProcessor.scanWavFolder(dir);
+                refreshSampleBrowserCombo();
+                repaint();
+            }
+            activeFileChooser.reset();
+        });
     };
 
     styleButton(quarterToneEButton, crimsonFill, goldBright);
@@ -102,6 +126,22 @@ SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
     };
     addAndMakeVisible(scaleCombo);
 
+    sampleBrowserCombo.setTextWhenNothingSelected("Scanned WAV Files (None)");
+    sampleBrowserCombo.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff2b1116));
+    sampleBrowserCombo.setColour(juce::ComboBox::textColourId, goldBright);
+    sampleBrowserCombo.setColour(juce::ComboBox::outlineColourId, juce::Colour(0xffe5b84b));
+    sampleBrowserCombo.setColour(juce::ComboBox::arrowColourId, goldBright);
+    sampleBrowserCombo.onChange = [this]() {
+        const int selectedIndex = sampleBrowserCombo.getSelectedId() - 1;
+        const auto& files = audioProcessor.getScannedWavFiles();
+        if (selectedIndex >= 0 && selectedIndex < files.size()) {
+            audioProcessor.loadSampleFile(files.getReference(selectedIndex));
+            repaint();
+        }
+    };
+    addAndMakeVisible(sampleBrowserCombo);
+    refreshSampleBrowserCombo();
+
     auto styleSlider = [&](juce::Slider& slider) {
         slider.setSliderStyle(juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 76, 20);
@@ -129,6 +169,17 @@ SazarAudioProcessorEditor::SazarAudioProcessorEditor(SazarAudioProcessor& p)
     delayAttachment = std::make_unique<SliderAttachment>(state, "delayMix", delaySlider);
 
     startTimerHz(30);
+}
+
+void SazarAudioProcessorEditor::refreshSampleBrowserCombo() {
+    sampleBrowserCombo.clear(juce::dontSendNotification);
+    const auto& files = audioProcessor.getScannedWavFiles();
+    for (int i = 0; i < files.size(); ++i) {
+        sampleBrowserCombo.addItem(files.getReference(i).getFileNameWithoutExtension(), i + 1);
+    }
+    if (!files.isEmpty()) {
+        sampleBrowserCombo.setSelectedId(1, juce::dontSendNotification);
+    }
 }
 
 void SazarAudioProcessorEditor::timerCallback() {
@@ -338,42 +389,45 @@ void SazarAudioProcessorEditor::paint(juce::Graphics& g) {
     g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
     g.setColour(juce::Colour(0xfff5d78e));
     const juce::String sampleStatus = audioProcessor.getLoadedSample().loaded
-        ? "Sample: Loaded"
-        : "Sample: None (Load WAV)";
-    g.drawText(sampleStatus, 26, 104, 240, 20, juce::Justification::centredLeft);
+        ? ("Sample: " + audioProcessor.getCurrentSampleName())
+        : "Sample: None (Load WAV / Folder)";
+    g.drawText(sampleStatus, 26, 102, 310, 20, juce::Justification::centredLeft);
 
     const float eCents = audioProcessor.getScaleTuning().centsPerNote[4];
     g.setColour(juce::Colour(0xffff8fa3));
     g.drawText("E Tuning: " + juce::String(eCents, 1) + "c",
-               270, 104, 284, 20, juce::Justification::centredRight);
+               340, 102, 214, 20, juce::Justification::centredRight);
 
     g.setColour(juce::Colour(0xffffdf85));
     g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
-    g.drawText("GAIN", 26, 152, 170, 18, juce::Justification::centred);
-    g.drawText("PAN", 205, 152, 170, 18, juce::Justification::centred);
-    g.drawText("DELAY MIX", 384, 152, 170, 18, juce::Justification::centred);
+    g.drawText("GAIN", 26, 182, 170, 18, juce::Justification::centred);
+    g.drawText("PAN", 205, 182, 170, 18, juce::Justification::centred);
+    g.drawText("DELAY MIX", 384, 182, 170, 18, juce::Justification::centred);
 
     g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
     g.setColour(juce::Colour(0xffff8fa3));
-    g.drawText("AT-3 CHORD / BASS (C3-B3)", 26, 250, 240, 16, juce::Justification::centredLeft);
+    g.drawText("AT-3 CHORD / BASS (C3-B3)", 26, 280, 240, 16, juce::Justification::centredLeft);
     g.setColour(juce::Colour(0xffffdf85));
-    g.drawText("FREE SOLO / SCALE (C4-C5)", 280, 250, 274, 16, juce::Justification::centredRight);
+    g.drawText("FREE SOLO / SCALE (C4-C5)", 280, 280, 274, 16, juce::Justification::centredRight);
 
     drawGoldenKeyboard(g);
 }
 
 void SazarAudioProcessorEditor::resized() {
-    loadWavButton.setBounds(26, 60, 112, 32);
-    quarterToneEButton.setBounds(144, 60, 182, 32);
-    resetTuningButton.setBounds(332, 60, 120, 32);
-    panicButton.setBounds(458, 60, 96, 32);
+    loadWavButton.setBounds(26, 58, 102, 32);
+    loadFolderButton.setBounds(134, 58, 108, 32);
+    quarterToneEButton.setBounds(248, 58, 148, 32);
+    resetTuningButton.setBounds(402, 58, 86, 32);
+    panicButton.setBounds(494, 58, 60, 32);
 
     scaleCombo.setBounds(26, 124, 220, 26);
     accompToggleButton.setBounds(256, 124, 298, 26);
 
-    gainSlider.setBounds(26, 170, 170, 72);
-    panSlider.setBounds(205, 170, 170, 72);
-    delaySlider.setBounds(384, 170, 170, 72);
+    sampleBrowserCombo.setBounds(26, 154, 528, 24);
 
-    keyboardBounds = juce::Rectangle<float>(26.0f, 270.0f, static_cast<float>(getWidth()) - 52.0f, 132.0f);
+    gainSlider.setBounds(26, 200, 170, 72);
+    panSlider.setBounds(205, 200, 170, 72);
+    delaySlider.setBounds(384, 200, 170, 72);
+
+    keyboardBounds = juce::Rectangle<float>(26.0f, 300.0f, static_cast<float>(getWidth()) - 52.0f, 132.0f);
 }
